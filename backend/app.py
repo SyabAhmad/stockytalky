@@ -11,12 +11,96 @@ import sys
 import subprocess
 import time
 from fetch_and_store_crypto import CryptoDataFetcher
+from api.auth import auth_api
+from flask import Blueprint
+from flask_cors import CORS as BlueprintCORS
+import threading
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from collect_data import start_sync, stop_sync, sync_thread, stop_event
 
+# --- In-memory sync logs ---
+import threading
+sync_logs = []
+sync_logs_lock = threading.Lock()
+
+# Patch print to capture sync logs
+import builtins
+real_print = print
+def log_print(*args, **kwargs):
+    msg = ' '.join(str(a) for a in args)
+    with sync_logs_lock:
+        sync_logs.append(msg)
+        # Keep only last 100 lines
+        if len(sync_logs) > 100:
+            sync_logs.pop(0)
+    real_print(*args, **kwargs)
+print = log_print
 # Load environment variables
 load_dotenv()
 
 app = Flask(__name__)
 CORS(app)  # Enable CORS for all routes
+
+app.register_blueprint(auth_api)
+
+# --- SYNC API Blueprint ---
+sync_api = Blueprint('sync_api', __name__)
+BlueprintCORS(sync_api)  # Enable CORS for this blueprint
+
+@sync_api.route('/api/sync/start', methods=['POST', 'OPTIONS'])
+def sync_start():
+    if request.method == 'OPTIONS':
+        return '', 200
+    if not request.is_json:
+        return jsonify({'error': 'Request must be application/json'}), 415
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({'error': 'Invalid or empty JSON body'}), 400
+    password = data.get('password')
+    if password != "12345":
+        return jsonify({'error': 'Incorrect admin password'}), 401
+    # Accept symbols from frontend, fallback to default if not provided
+    symbols = data.get('symbols')
+    if not symbols or not isinstance(symbols, list) or not all(isinstance(s, str) for s in symbols):
+        # Fallback: get all available symbols from DB
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT DISTINCT symbol FROM crypto_prices ORDER BY symbol")
+            rows = cursor.fetchall()
+            symbols = [row[0] for row in rows]
+            conn.close()
+            if not symbols:
+                # Fallback to hardcoded if DB empty
+                symbols = ['BTC', 'ETH', 'BNB', 'XRP', 'ADA']
+        except Exception as e:
+            print(f"Error fetching symbols from DB: {e}")
+            symbols = ['BTC', 'ETH', 'BNB', 'XRP', 'ADA']
+    start_sync(symbols, interval=10, max_rows=100)
+    return jsonify({'ok': True, 'symbols': symbols})
+
+@sync_api.route('/api/sync/stop', methods=['POST'])
+def sync_stop():
+    stop_sync()
+    # Wait for thread to finish
+    global sync_thread
+    if sync_thread is not None:
+        sync_thread.join(timeout=5)
+    running = sync_thread is not None and sync_thread.is_alive()
+    return jsonify({'ok': True, 'stopped': not running})
+@sync_api.route('/api/sync/logs', methods=['GET'])
+def sync_logs_endpoint():
+    # Return last 100 log lines
+    with sync_logs_lock:
+        logs = list(sync_logs)
+    return jsonify({'logs': logs})
+
+@sync_api.route('/api/sync/status', methods=['GET'])
+def sync_status():
+    running = sync_thread is not None and sync_thread.is_alive()
+    return jsonify({'running': running})
+
+app.register_blueprint(sync_api)
 
 # Database connection helper
 def get_db():
@@ -495,6 +579,8 @@ def populate_sample_data():
         print(f"✗ Error populating data: {e}")
         return False
 
+
+
 def main(host, port):
     print("🚀 Starting StockyTalky Backend Setup...")
     
@@ -544,4 +630,7 @@ def main(host, port):
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000)
+
+
+
 

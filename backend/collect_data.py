@@ -1,12 +1,28 @@
 import time
 import argparse
 import os
+import threading
 from dotenv import load_dotenv
 from db.get_connection import get_db_connection
 from fetch_and_store_crypto import CryptoDataFetcher
 from db.query_utils import execute_query, execute_and_commit
 
-def collect_crypto_data(symbols, interval=10, max_rows=100):
+sync_thread = None
+stop_event = threading.Event()
+
+def start_sync(symbols, interval=10, max_rows=100):
+    global sync_thread, stop_event
+    stop_event.clear()
+    def run():
+        collect_crypto_data(symbols, interval, max_rows, stop_event)
+    sync_thread = threading.Thread(target=run, daemon=True)
+    sync_thread.start()
+
+def stop_sync():
+    global stop_event
+    stop_event.set()
+
+def collect_crypto_data(symbols, interval=10, max_rows=100, stop_event=None):
     """
     Continuously collects and stores cryptocurrency data for specified symbols at given intervals.
     Limits data to max_rows per symbol, updating oldest data when limit is reached.
@@ -33,18 +49,28 @@ def collect_crypto_data(symbols, interval=10, max_rows=100):
     
     try:
         while True:
-            # Get a fresh database connection for each batch
-            conn = get_db_connection()
-            
+            if stop_event and stop_event.is_set():
+                print("Sync stopped by user.")
+                break
             for symbol in symbols:
+                if stop_event and stop_event.is_set():
+                    print("Sync stopped by user.")
+                    break
                 try:
-                    # Check current row count for this symbol
+                    # Check stop before DB query
+                    if stop_event and stop_event.is_set():
+                        print("Sync stopped by user.")
+                        break
                     result_df = execute_query("SELECT COUNT(*) FROM crypto_prices WHERE symbol = %s", (symbol,))
+                    if stop_event and stop_event.is_set():
+                        print("Sync stopped by user.")
+                        break
                     row_count = result_df.iloc[0, 0]
-                    
                     print(f"Fetching data for {symbol}...")
                     api_data = fetcher.fetch_data_for_symbol(symbol)
-                    
+                    if stop_event and stop_event.is_set():
+                        print("Sync stopped by user.")
+                        break
                     if row_count >= max_rows:
                         print(f"Row limit reached for {symbol}. Updating oldest record...")
                         # Get the oldest record's ID
@@ -54,12 +80,13 @@ def collect_crypto_data(symbols, interval=10, max_rows=100):
                             ORDER BY timestamp ASC 
                             LIMIT 1
                         """, (symbol,))
+                        if stop_event and stop_event.is_set():
+                            print("Sync stopped by user.")
+                            break
                         oldest_id = result_df.iloc[0, 0]
-                        
                         # Prepare data for update
                         quote = api_data['data'][symbol]['quote']['USD']
                         ts = time.strftime("%Y-%m-%d %H:%M:%S")
-                        
                         # Update the oldest record
                         execute_and_commit("""
                             UPDATE crypto_prices 
@@ -80,32 +107,30 @@ def collect_crypto_data(symbols, interval=10, max_rows=100):
                         print(f"Updated oldest record for {symbol}")
                     else:
                         print(f"Storing new data for {symbol}...")
-                        fetcher.store_data(conn, api_data, symbol)
+                        if stop_event and stop_event.is_set():
+                            print("Sync stopped by user.")
+                            break
+                        with get_db_connection() as conn:
+                            fetcher.store_data(conn, api_data, symbol)
                         print(f"Successfully stored new data for {symbol}")
-                        
                 except Exception as e:
                     print(f"Error processing {symbol}: {e}")
-                finally:
-                    if 'cur' in locals():
-                        conn.close()
-            
-            # Close the connection after processing all symbols
-            conn.close()
-            
             print(f"Waiting {interval} seconds until next collection...")
-            time.sleep(interval)
-            
+            # Responsive sleep: check stop_event every 0.2s
+            slept = 0
+            while slept < interval:
+                if stop_event and stop_event.is_set():
+                    print("Sync stopped by user.")
+                    break
+                time.sleep(0.2)
+                slept += 0.2
+            if stop_event and stop_event.is_set():
+                print("Sync stopped by user.")
+                break
     except KeyboardInterrupt:
         print("\nData collection stopped by user")
     except Exception as e:
         print(f"An error occurred: {e}")
-    finally:
-        # Ensure connection is closed if an exception occurs
-        try:
-            if conn and not conn.closed:
-                conn.close()
-        except:
-            pass
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Collect cryptocurrency data at regular intervals")
