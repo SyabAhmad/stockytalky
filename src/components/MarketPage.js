@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { fetchCryptoData, fetchCryptoHistory } from '../services/api';
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import { fetchCryptoData, fetchCryptoHistoryPoints } from '../services/api';
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import Header from './Header';
 import Footer from './Footer';
 import { useNavigate } from 'react-router-dom';
@@ -30,8 +30,9 @@ const MarketPage = () => {
   useEffect(() => {
     if (!selected) return;
     const loadHistory = async () => {
-      const data = await fetchCryptoHistory(selected, 30);
-      setHistory(data);
+      // Fetch all price points for a more granular chart
+      const data = await fetchCryptoHistoryPoints(selected, 100);
+      setHistory(Array.isArray(data) ? data : []);
     };
     loadHistory();
   }, [selected]);
@@ -153,13 +154,45 @@ const MarketPage = () => {
                     <div className="text-center text-muted-text py-20">No chart data available.</div>
                   ) : (
                     <ResponsiveContainer width="100%" height={350}>
-                      <LineChart data={history}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="date" tickFormatter={d => d?.slice(5)} />
-                        <YAxis domain={['auto', 'auto']} />
-                        <Tooltip />
-                        <Line type="monotone" dataKey="price_usd" stroke="#3b82f6" dot={false} strokeWidth={2} />
-                      </LineChart>
+                      <AreaChart data={history} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
+                        <defs>
+                          <linearGradient id="colorPrice" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#16c784" stopOpacity={0.5}/>
+                            <stop offset="100%" stopColor="#23272f" stopOpacity={0}/>
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#444" />
+                        <XAxis
+                          dataKey="date"
+                          tickFormatter={d => {
+                            // d is 'YYYY-MM-DD HH:mm:ss' -> 'MM-DD HH:mm'
+                            if (!d) return '';
+                            const [date, time] = d.split(' ');
+                            if (!date || !time) return d;
+                            const [, month, day] = date.split('-');
+                            const [hour, min] = time.split(':');
+                            return `${month}-${day} ${hour}:${min}`;
+                          }}
+                          minTickGap={10}
+                          stroke="#aaa"
+                        />
+                        <YAxis domain={['auto', 'auto']} stroke="#aaa" tickFormatter={v => `$${v}`}/>
+                        <Tooltip
+                          contentStyle={{ background: '#181c23', border: '1px solid #333', color: '#fff' }}
+                          labelStyle={{ color: '#fff' }}
+                          formatter={(value) => [`$${Number(value).toLocaleString(undefined, {maximumFractionDigits: 8})}`, 'Price']}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="price_usd"
+                          stroke="#16c784"
+                          fillOpacity={1}
+                          fill="url(#colorPrice)"
+                          strokeWidth={2.5}
+                          dot={false}
+                          activeDot={{ r: 5, fill: '#16c784', stroke: '#fff', strokeWidth: 2 }}
+                        />
+                      </AreaChart>
                     </ResponsiveContainer>
                   )}
                 </div>

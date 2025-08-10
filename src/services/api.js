@@ -1,3 +1,13 @@
+// Fetch all price points for a symbol (not grouped by day)
+export const fetchCryptoHistoryPoints = async (symbol, limit = 100) => {
+  try {
+    const data = await apiCall(`/api/crypto/history_points/${symbol}?limit=${limit}`);
+    return data || [];
+  } catch (error) {
+    console.error('Error fetching crypto history points:', error);
+    return [];
+  }
+};
 const API_BASE_URL = 'http://localhost:8000';
 
 // Helper function to handle API calls with better error handling

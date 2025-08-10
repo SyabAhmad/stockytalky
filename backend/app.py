@@ -12,6 +12,8 @@ import subprocess
 import time
 from fetch_and_store_crypto import CryptoDataFetcher
 from api.auth import auth_api
+from api.crypto_table import crypto_table_api
+from api.crypto_history_points import crypto_history_points_api
 from flask import Blueprint
 from flask_cors import CORS as BlueprintCORS
 import threading
@@ -42,6 +44,8 @@ app = Flask(__name__)
 CORS(app)  # Enable CORS for all routes
 
 app.register_blueprint(auth_api)
+app.register_blueprint(crypto_table_api)
+app.register_blueprint(crypto_history_points_api)
 
 # --- SYNC API Blueprint ---
 sync_api = Blueprint('sync_api', __name__)

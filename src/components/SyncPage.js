@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Header from './Header';
 import Footer from './Footer';
+import SyncTable from './SyncTable';
 
 
 const SyncPage = () => {
@@ -43,7 +44,6 @@ const SyncPage = () => {
         }
     };
 
-  // Removed polling of sync status. isSyncing is only updated after start/stop actions.
 
   // logs scroll effect removed
 
@@ -103,10 +103,13 @@ const SyncPage = () => {
           )}
           {/* Log box and logs UI removed as requested */}
           {step === 'ready' && (
-            <div className="bg-card-bg rounded-xl shadow-lg border border-app-border p-8 text-center">
-              <div className="text-primary-400 text-xl mb-4">{isSyncing ? 'Syncing in progress...' : 'Sync Ready!'}</div>
-              <div className="text-app-text mb-4">{isSyncing ? 'Syncing your crypto data. You can stop syncing anytime.' : 'You can now start syncing your data.'}</div>
-            </div>
+            <>
+              <div className="text-primary-400 text-xl mb-4 text-center">{isSyncing ? 'Syncing in progress...' : 'Sync Ready!'}</div>
+              <div className="text-app-text mb-4 text-center">{isSyncing ? 'Syncing your crypto data. You can stop syncing anytime.' : 'You can now start syncing your data.'}</div>
+              <div className="w-full">
+                <SyncTable />
+              </div>
+            </>
           )}
         </div>
       </section>
