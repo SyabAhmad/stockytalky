@@ -1,22 +1,68 @@
 import React, { useState, useEffect } from 'react';
 import Header from './Header';
 import Footer from './Footer';
+import { addToPortfolio, fetchPortfolio } from '../services/portfolio';
 import { useNavigate } from 'react-router-dom';
+import { fetchAvailableSymbols } from '../services/api';
 
-const PortfolioPage = () => {
-  const [portfolio, setPortfolio] = useState([]);
-  const [loading, setLoading] = useState(true);
+function PortfolioPage() {
   const navigate = useNavigate();
+  // Define your hooks and state here
+  const [portfolio, setPortfolio] = useState([]);
+  const [totalValue, setTotalValue] = useState(0);
+  const [showAdd, setShowAdd] = useState(false);
+  const [addSymbol, setAddSymbol] = useState('');
+  const [symbolSearch, setSymbolSearch] = useState('');
+  const [addError, setAddError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [symbols, setSymbols] = useState([]);
 
-  // Fetch portfolio data from your backend or context here
   useEffect(() => {
-    // Example: fetch('/api/portfolio').then(...)
-    // setPortfolio(response.data);
-    // setLoading(false);
-    setLoading(false); // Remove this when you add real fetch
+    async function fetchData() {
+      setLoading(true);
+      try {
+        const [pRes, sRes] = await Promise.allSettled([
+          fetchPortfolio(),
+          fetchAvailableSymbols(),
+        ]);
+
+        if (pRes.status === 'fulfilled' && Array.isArray(pRes.value)) {
+          setPortfolio(pRes.value);
+        } else {
+          setPortfolio([]);
+        }
+
+        const rawSyms = sRes.status === 'fulfilled' ? sRes.value : [];
+        const normalized = Array.isArray(rawSyms)
+          ? rawSyms
+              .map((s) => {
+                if (typeof s === 'string') return s.trim();
+                if (s && typeof s === 'object') {
+                  const sym = s.symbol || s.ticker || s.code || s.Symbol || '';
+                  return typeof sym === 'string' ? sym.trim() : '';
+                }
+                return '';
+              })
+              .filter((s) => s && s.length > 0)
+          : [];
+        // Dedupe and sort
+        const uniqueSorted = Array.from(new Set(normalized)).sort((a, b) => a.localeCompare(b));
+        setSymbols(uniqueSorted);
+      } catch (err) {
+        console.error('Failed to load portfolio or symbols', err);
+        setSymbols([]);
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchData();
   }, []);
 
-  const totalValue = portfolio.reduce((sum, asset) => sum + asset.amount * asset.price_usd, 0);
+  useEffect(() => {
+    // Calculate total value
+    const value = portfolio.reduce((sum, asset) => sum + asset.amount * asset.price_usd, 0);
+    setTotalValue(value);
+  }, [portfolio]);
 
   return (
     <>
@@ -63,10 +109,81 @@ const PortfolioPage = () => {
           <div className="bg-card-bg rounded-xl shadow-lg border border-app-border p-8 mb-10">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-2xl font-semibold text-app-text">Holdings</h2>
-              <button className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-md font-semibold shadow transition-all">
+              <button
+                className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-md font-semibold shadow transition-all"
+                onClick={() => { setShowAdd(true); setAddSymbol(''); setSymbolSearch(''); setAddError(''); }}
+              >
                 + Add Asset
               </button>
             </div>
+            {showAdd && (
+              <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+                <div className="bg-dark-900 rounded-xl p-8 w-full max-w-md shadow-lg border border-app-border">
+                  <h3 className="text-xl font-bold mb-4 text-white">Add Asset</h3>
+                  <div className="flex flex-col gap-4">
+                    <input
+                      type="text"
+                      placeholder="Search symbol..."
+                      className="px-4 py-2 rounded-md border border-app-border bg-dark-800 text-app-text"
+                      value={symbolSearch}
+                      onChange={e => setSymbolSearch(e.target.value)}
+                    />
+                    <div className="max-h-40 overflow-y-auto border border-app-border rounded-md bg-dark-800">
+                      {(() => {
+                        if (loading && (!symbols || symbols.length === 0)) {
+                          return <div className="px-4 py-2 text-muted-text">Loading symbols...</div>;
+                        }
+                        const search = symbolSearch.trim().toLowerCase();
+                        const filtered = Array.isArray(symbols)
+                          ? symbols.filter((s) => s.toLowerCase().includes(search))
+                          : [];
+                        if (filtered.length === 0) {
+                          return <div className="px-4 py-2 text-muted-text">No symbols found</div>;
+                        }
+                        return filtered.map((s) => (
+                          <div
+                            key={s}
+                            className={`px-4 py-2 cursor-pointer hover:bg-primary-700 text-app-text ${addSymbol === s ? 'bg-primary-600 text-white' : ''}`}
+                            onClick={() => setAddSymbol(s)}
+                          >
+                            {s}
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                    {addError && <div className="text-red-500 text-sm">{addError}</div>}
+                    <div className="flex gap-3 mt-2">
+                      <button
+                        className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-md font-semibold shadow"
+                        onClick={async () => {
+                          setAddError('');
+                          if (!addSymbol) {
+                            setAddError('Select a symbol');
+                            return;
+                          }
+                          try {
+                            await addToPortfolio(addSymbol, 1); // Default amount 1
+                            setShowAdd(false);
+                            setAddSymbol('');
+                            setAddError('');
+                            setLoading(true);
+                            const data = await fetchPortfolio();
+                            setPortfolio(data);
+                            setLoading(false);
+                          } catch (e) {
+                            setAddError('Failed to add asset');
+                          }
+                        }}
+                      >Add</button>
+                      <button
+                        className="bg-dark-700 hover:bg-dark-600 text-white px-4 py-2 rounded-md font-semibold shadow"
+                        onClick={() => setShowAdd(false)}
+                      >Cancel</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="overflow-x-auto">
               {loading ? (
                 <div className="text-center text-muted-text py-10">Loading...</div>

@@ -14,6 +14,8 @@ from fetch_and_store_crypto import CryptoDataFetcher
 from api.auth import auth_api
 from api.crypto_table import crypto_table_api
 from api.crypto_history_points import crypto_history_points_api
+from api.portfolio import portfolio_api
+
 from flask import Blueprint
 from flask_cors import CORS as BlueprintCORS
 import threading
@@ -46,7 +48,7 @@ CORS(app)  # Enable CORS for all routes
 app.register_blueprint(auth_api)
 app.register_blueprint(crypto_table_api)
 app.register_blueprint(crypto_history_points_api)
-
+app.register_blueprint(portfolio_api)
 # --- SYNC API Blueprint ---
 sync_api = Blueprint('sync_api', __name__)
 BlueprintCORS(sync_api)  # Enable CORS for this blueprint
@@ -460,27 +462,21 @@ def get_crypto_history(symbol):
         print(f"Error in get_crypto_history: {e}")
         return jsonify({'error': str(e)}), 500
 
-# Get all available symbols
+# Serve distinct crypto symbols for frontend search
 @app.route('/api/crypto/symbols', methods=['GET'])
-def get_symbols():
+def get_crypto_symbols():
     try:
-        conn = get_db()
-        if not conn:
-            return jsonify({'error': 'Database connection failed'}), 500
-            
-        query = "SELECT DISTINCT symbol FROM crypto_prices ORDER BY symbol"
+        conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute(query)
+        cursor.execute("SELECT DISTINCT symbol FROM crypto_prices ORDER BY symbol")
         rows = cursor.fetchall()
-        
-        symbols = [row[0] for row in rows]
+        cursor.close()
         conn.close()
-        
-        return jsonify(symbols)
-        
+        return jsonify([r[0] for r in rows])
     except Exception as e:
-        print(f"Error in get_symbols: {e}")
-        return jsonify({'error': str(e)}), 500
+        print(f"Error in /api/crypto/symbols: {e}")
+        # Return empty list on error; frontend has a fallback
+        return jsonify([]), 200
 
 def check_database_connection():
     """Check if database is accessible"""
@@ -495,8 +491,9 @@ def check_database_connection():
         print(f"✗ Database connection failed: {e}")
         return False
 
-def check_table_exists():
-    """Check if crypto_prices table exists"""
+
+def check_table_exists(table_name):
+    """Check if a table exists in the public schema"""
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -504,23 +501,23 @@ def check_table_exists():
             SELECT EXISTS (
                 SELECT FROM information_schema.tables 
                 WHERE table_schema = 'public' 
-                AND table_name = 'crypto_prices'
+                AND table_name = %s
             );
-        """)
+        """, (table_name,))
         exists = cursor.fetchone()[0]
         conn.close()
-        
         if exists:
-            print("✓ crypto_prices table exists")
+            print(f"✓ {table_name} table exists")
             return True
         else:
-            print("✗ crypto_prices table does not exist")
+            print(f"✗ {table_name} table does not exist")
             return False
     except Exception as e:
-        print(f"✗ Error checking table: {e}")
+        print(f"✗ Error checking table {table_name}: {e}")
         return False
 
-def create_table():
+
+def create_crypto_prices_table():
     """Create crypto_prices table if it doesn't exist"""
     try:
         conn = get_db_connection()
@@ -541,7 +538,123 @@ def create_table():
         print("✓ crypto_prices table created")
         return True
     except Exception as e:
-        print(f"✗ Error creating table: {e}")
+        print(f"✗ Error creating crypto_prices table: {e}")
+        return False
+
+def create_user_portfolio_table():
+    """Create user_portfolio table if it doesn't exist, with unique constraint on (user_id, symbol)"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_portfolio (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                symbol VARCHAR(10) NOT NULL,
+                amount DECIMAL(20, 8) NOT NULL,
+                UNIQUE (user_id, symbol)
+            );
+        """)
+        conn.commit()
+        conn.close()
+        print("✓ user_portfolio table created (with unique user_id, symbol)")
+        return True
+    except Exception as e:
+        print(f"✗ Error creating user_portfolio table: {e}")
+        return False
+
+
+def ensure_user_portfolio_unique_constraint():
+    """Ensure user_portfolio has a UNIQUE(user_id, symbol) constraint and fix duplicates if needed."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        # Check whether any UNIQUE/PK constraint exists over (user_id, symbol)
+        cursor.execute(
+            """
+            SELECT tc.constraint_name
+            FROM information_schema.table_constraints tc
+            JOIN information_schema.constraint_column_usage ccu1
+              ON ccu1.constraint_name = tc.constraint_name
+             AND ccu1.table_schema = tc.table_schema
+             AND ccu1.table_name = tc.table_name
+             AND ccu1.column_name = 'user_id'
+            JOIN information_schema.constraint_column_usage ccu2
+              ON ccu2.constraint_name = tc.constraint_name
+             AND ccu2.table_schema = tc.table_schema
+             AND ccu2.table_name = tc.table_name
+             AND ccu2.column_name = 'symbol'
+            WHERE tc.table_schema = 'public'
+              AND tc.table_name = 'user_portfolio'
+              AND tc.constraint_type IN ('UNIQUE','PRIMARY KEY')
+            LIMIT 1
+            """
+        )
+        exists = cursor.fetchone() is not None
+        if exists:
+            conn.close()
+            print("✓ user_portfolio has UNIQUE/PK on (user_id, symbol)")
+            return True
+
+        # Try to add the constraint directly
+        try:
+            cursor.execute(
+                "ALTER TABLE user_portfolio ADD CONSTRAINT user_portfolio_user_id_symbol_key UNIQUE (user_id, symbol);"
+            )
+            conn.commit()
+            conn.close()
+            print("✓ Added UNIQUE(user_id, symbol) constraint to user_portfolio")
+            return True
+        except Exception as e:
+            # Likely due to duplicate rows; attempt to fix duplicates then retry
+            print(f"⚠ Could not add UNIQUE constraint initially: {e}")
+            print("Attempting to merge duplicate rows in user_portfolio...")
+            conn.rollback()
+            # Find duplicates
+            cursor.execute(
+                """
+                SELECT user_id, symbol
+                FROM user_portfolio
+                GROUP BY user_id, symbol
+                HAVING COUNT(*) > 1
+                """
+            )
+            dups = cursor.fetchall()
+            for user_id, symbol in dups:
+                # Sum amounts for duplicates
+                cursor.execute(
+                    "SELECT id, amount FROM user_portfolio WHERE user_id = %s AND symbol = %s ORDER BY id ASC",
+                    (user_id, symbol),
+                )
+                rows = cursor.fetchall()
+                total_amount = sum(float(r[1]) for r in rows)
+                # Keep the first row, delete the rest
+                keep_id = rows[0][0]
+                delete_ids = tuple(r[0] for r in rows[1:])
+                cursor.execute(
+                    "UPDATE user_portfolio SET amount = %s WHERE id = %s",
+                    (total_amount, keep_id),
+                )
+                if delete_ids:
+                    cursor.execute(
+                        f"DELETE FROM user_portfolio WHERE id IN ({','.join(['%s']*len(delete_ids))})",
+                        delete_ids,
+                    )
+            conn.commit()
+            # Retry adding constraint
+            cursor.execute(
+                "ALTER TABLE user_portfolio ADD CONSTRAINT user_portfolio_user_id_symbol_key UNIQUE (user_id, symbol);"
+            )
+            conn.commit()
+            conn.close()
+            print("✓ Duplicate rows merged and UNIQUE constraint added to user_portfolio")
+            return True
+    except Exception as e:
+        print(f"✗ Failed to ensure unique constraint on user_portfolio: {e}")
+        try:
+            conn.close()
+        except Exception:
+            pass
         return False
 
 def populate_sample_data():
@@ -585,20 +698,25 @@ def populate_sample_data():
 
 
 
+
 def main(host, port):
     print("🚀 Starting StockyTalky Backend Setup...")
-    
     # Check database connection
     if not check_database_connection():
         print("Please ensure PostgreSQL is running and check your .env file")
         return
-    
-    # Check if table exists, create if not
-    if not check_table_exists():
-        if not create_table():
-            print("Failed to create table. Exiting.")
+    # Check if crypto_prices table exists, create if not
+    if not check_table_exists('crypto_prices'):
+        if not create_crypto_prices_table():
+            print("Failed to create crypto_prices table. Exiting.")
             return
-    
+    # Check if user_portfolio table exists, create if not
+    if not check_table_exists('user_portfolio'):
+        if not create_user_portfolio_table():
+            print("Failed to create user_portfolio table. Exiting.")
+            return
+    # Ensure unique constraint exists (and fix duplicates) for upserts
+    ensure_user_portfolio_unique_constraint()
     # Check if we have data
     try:
         conn = get_db_connection()
@@ -606,33 +724,26 @@ def main(host, port):
         cursor.execute("SELECT COUNT(*) FROM crypto_prices")
         count = cursor.fetchone()[0]
         conn.close()
-        
         if count == 0:
             print("No data found. Populating with sample data...")
             populate_sample_data()
         else:
             print(f"✓ Found {count} records in database")
-    
     except Exception as e:
         print(f"Error checking data: {e}")
-    
     # Start the Flask server
     print("\n🌐 Starting Flask API server...")
     print(f"Server will be available at: http://{host}:{port}")
-    # print("API endpoints:")
-    # print("- GET  /health")
-    # print("- GET  /api/crypto/latest")
-    # print("- GET  /api/crypto/market-overview")
-    # print("- GET  /api/crypto/trending")
-    # print("- GET  /api/crypto/analysis/<symbol>")
-    # print("- GET  /api/crypto/history/<symbol>")
-    # print("- GET  /api/crypto/symbols")
-    # print("- POST /api/chat")
-    # print("\nPress Ctrl+C to stop the server")
-    
     subprocess.run([sys.executable, "app.py"])
 
 if __name__ == "__main__":
+    # Ensure tables exist before running
+    if not check_table_exists('crypto_prices'):
+        create_crypto_prices_table()
+    if not check_table_exists('user_portfolio'):
+        create_user_portfolio_table()
+    # Ensure unique constraint exists (and fix duplicates) for upserts
+    ensure_user_portfolio_unique_constraint()
     app.run(host="0.0.0.0", port=8000)
 
 
