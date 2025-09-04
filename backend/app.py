@@ -15,6 +15,7 @@ from api.auth import auth_api
 from api.crypto_table import crypto_table_api
 from api.crypto_history_points import crypto_history_points_api
 from api.portfolio import portfolio_api
+from api.crypto import crypto_api
 
 from flask import Blueprint
 from flask_cors import CORS as BlueprintCORS
@@ -43,12 +44,15 @@ print = log_print
 load_dotenv()
 
 app = Flask(__name__)
-CORS(app)  # Enable CORS for all routes
+# Enable CORS for the frontend origin and allow credentials (cookies)
+# IMPORTANT: when supports_credentials=True, don't use '*' for origins
+CORS(app, origins=["http://localhost:3000"], supports_credentials=True)
 
 app.register_blueprint(auth_api)
 app.register_blueprint(crypto_table_api)
 app.register_blueprint(crypto_history_points_api)
 app.register_blueprint(portfolio_api)
+app.register_blueprint(crypto_api)
 # --- SYNC API Blueprint ---
 sync_api = Blueprint('sync_api', __name__)
 BlueprintCORS(sync_api)  # Enable CORS for this blueprint

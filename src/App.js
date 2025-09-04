@@ -8,7 +8,7 @@ import SignupPage from './components/SignupPage';
 import AnalysisPage from './components/AnalysisPage';
 import NewsPage from './components/NewsPage';
 import SyncPage from './components/SyncPage'; // Import SyncPage
-// import Chatbot from './components/Chatbot'; // if you use it
+import Chatbot from './components/Chatbot'; // if you use it
 
 // Dummy auth check (replace with real auth logic)
 const isAuthenticated = () => {
@@ -51,7 +51,7 @@ function App() {
             }
           />
         </Routes>
-        {/* <Chatbot /> */}
+        <Chatbot />
       </div>
     </Router>
   );

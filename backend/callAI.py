@@ -21,7 +21,7 @@ def call_groq_mcp(messages):
     try:
         chat_completion = client.chat.completions.create(
             messages=messages,
-            model="llama3-8b-8192",  # or whatever model you prefer
+            model="openai/gpt-oss-120b",  # or whatever model you prefer
             temperature=0.7,
             max_tokens=1000
         )
